@@ -1,4 +1,4 @@
-import type { Coord4D, EngineSnapshot, Move, Piece } from '../engine/types';
+import type { Board, Coord4D, EngineSnapshot, Move, Piece } from '../engine/types';
 import { headPly, timelineLabel, turnNumber } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import {
@@ -135,8 +135,6 @@ const FONT_SANS = '"IBM Plex Sans Variable", "IBM Plex Sans", "Segoe UI", system
 const FONT_MONO = '"IBM Plex Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace';
 
 const coordKey = (l: number, t: number, x: number, y: number) => `${l},${t},${x},${y}`;
-const sameSquare = (c: Coord4D, l: number, t: number, x: number, y: number) =>
-  c.l === l && c.t === t && c.x === x && c.y === y;
 
 /** `#rrggbb` + alpha → `rgba()`. */
 function withAlpha(hex: string, alpha: number): string {
@@ -194,6 +192,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: Scene): void {
   drawScreenLabels(ctx, s, th, ext);
 }
 
+/** Repeating dot tile for the background grid, rebuilt only when its on-screen size changes. */
+let gridTile: { key: string; pattern: CanvasPattern | null } | null = null;
+
 function drawBackground(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme) {
   const { width, height } = s.viewport;
   const cam = s.camera;
@@ -202,14 +203,26 @@ function drawBackground(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme
 
   const step = 32 * cam.zoom;
   if (step < 12) return;
+  const tilePx = Math.max(4, Math.round(step * s.dpr));
+  const key = `${tilePx}|${s.dpr}|${th.grid}`;
+  if (gridTile?.key !== key) {
+    const tile = document.createElement('canvas');
+    tile.width = tilePx;
+    tile.height = tilePx;
+    const g = tile.getContext('2d');
+    if (g) {
+      g.fillStyle = th.grid;
+      g.fillRect(0, 0, 1.5 * s.dpr, 1.5 * s.dpr);
+    }
+    gridTile = { key, pattern: ctx.createPattern(tile, 'repeat') };
+  }
+  const pattern = gridTile.pattern;
+  if (!pattern) return;
   const ox = (((width / 2 - cam.x * cam.zoom) % step) + step) % step;
   const oy = (((height / 2 - cam.y * cam.zoom) % step) + step) % step;
-  ctx.fillStyle = th.grid;
-  for (let gx = ox; gx < width; gx += step) {
-    for (let gy = oy; gy < height; gy += step) {
-      ctx.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5);
-    }
-  }
+  pattern.setTransform(new DOMMatrix([1 / s.dpr, 0, 0, 1 / s.dpr, ox - 0.75, oy - 0.75]));
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, width, height);
 }
 
 function drawLanes(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme, view: Rect) {
@@ -283,21 +296,155 @@ function drawPresentBand(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasThem
   ctx.restore();
 }
 
+/* ---------- Board image cache ----------
+ * Boards never change once played, so each one (squares, pieces, last-move tint, check glow and
+ * coordinates) is drawn once into an offscreen canvas and then copied every frame. Live state
+ * (selection, hint, legal-move markers, hover preview) is drawn on top, only where needed.
+ * Without this, a big multiverse redrew thousands of squares and SVG pieces on every frame of a
+ * pan or hover, which made the view lag. */
+
+const PIECE_CODES: Record<Piece['kind'], string> = {
+  King: 'k',
+  Queen: 'q',
+  Rook: 'r',
+  Bishop: 'b',
+  Knight: 'n',
+  Pawn: 'p',
+  Unicorn: 'u',
+  Dragon: 'd',
+  Princess: 's',
+  Brawn: 'w',
+};
+
+/** Content signature per board object (snapshot boards are recreated on every engine update,
+ *  but identical boards share a signature, so their cached images are reused). */
+const boardSignatures = new WeakMap<Board, string>();
+
+function boardSignature(board: Board): string {
+  let sig = boardSignatures.get(board);
+  if (sig === undefined) {
+    let str = `${board.width}x${board.height}:`;
+    for (const p of board.squares) {
+      str += p ? (p.color === 'White' ? PIECE_CODES[p.kind].toUpperCase() : PIECE_CODES[p.kind]) : '.';
+    }
+    const lm = board.last_move;
+    if (lm) str += `|${lm[0][0]}${lm[0][1]}${lm[1][0]}${lm[1][1]}`;
+    sig = str;
+    boardSignatures.set(board, sig);
+  }
+  return sig;
+}
+
+/** Bitmap resolutions (bitmap pixels per world pixel). The smallest level at or above the
+ *  on-screen density is used, so copies are only ever scaled down (crisp), and zooming only
+ *  re-renders boards when it crosses a level. Zoomed out, boards become tiny cheap images. */
+const RESOLUTION_LEVELS = [0.25, 0.35, 0.5, 0.7, 1, 1.4, 2, 2.8, 4];
+
+function resolutionFor(zoom: number, dpr: number): number {
+  const needed = zoom * dpr;
+  return RESOLUTION_LEVELS.find((l) => l >= needed) ?? RESOLUTION_LEVELS[RESOLUTION_LEVELS.length - 1];
+}
+
+const MAX_BOARD_IMAGES = 140;
+/** Least-recently-used cache: Map keeps insertion order, and hits are re-inserted at the end. */
+const boardImages = new Map<string, HTMLCanvasElement>();
+
+function boardImage(
+  board: Board,
+  theme: Theme,
+  th: CanvasTheme,
+  squareSize: number,
+  res: number,
+  showCoords: boolean,
+  checkedSquares: string,
+): HTMLCanvasElement | null {
+  const key = `${theme}|${res}|${showCoords ? 1 : 0}|${checkedSquares}|${boardSignature(board)}`;
+  const hit = boardImages.get(key);
+  if (hit) {
+    boardImages.delete(key);
+    boardImages.set(key, hit);
+    return hit;
+  }
+
+  const sq = squareSize * res;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(board.width * sq);
+  canvas.height = Math.ceil(board.height * sq);
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.imageSmoothingEnabled = true;
+
+  let complete = true;
+  const lm = board.last_move;
+  for (let y = 0; y < board.height; y++) {
+    for (let x = 0; x < board.width; x++) {
+      const sx = x * sq;
+      const sy = (board.height - 1 - y) * sq;
+      const isLight = (x + y) % 2 === 1;
+      g.fillStyle = isLight ? th.lightSq : th.darkSq;
+      g.fillRect(sx, sy, sq, sq);
+      if (lm && ((lm[0][0] === x && lm[0][1] === y) || (lm[1][0] === x && lm[1][1] === y))) {
+        g.fillStyle = th.lastMove;
+        g.fillRect(sx, sy, sq, sq);
+      }
+      if (checkedSquares && checkedSquares.includes(`|${x},${y}|`)) {
+        // Glow under the threatened King, drawn before the piece so the King stays visible.
+        const grad = g.createRadialGradient(sx + sq / 2, sy + sq / 2, sq * 0.1, sx + sq / 2, sy + sq / 2, sq * 0.72);
+        grad.addColorStop(0, withAlpha(th.danger, 0.95));
+        grad.addColorStop(1, withAlpha(th.danger, 0));
+        g.fillStyle = grad;
+        g.fillRect(sx, sy, sq, sq);
+      }
+      const piece = board.squares[y * board.width + x];
+      if (piece && !drawPiece(g, piece, sx, sy, sq)) complete = false;
+    }
+  }
+
+  if (showCoords) {
+    g.font = `600 ${Math.max(8, Math.floor(squareSize * 0.26)) * res}px ${FONT_SANS}`;
+    for (let y = 0; y < board.height; y++) {
+      g.fillStyle = y % 2 === 1 ? th.darkSq : th.lightSq;
+      g.textAlign = 'left';
+      g.textBaseline = 'top';
+      g.fillText(String(y + 1), 2 * res, (board.height - 1 - y) * sq + 2 * res);
+    }
+    for (let x = 0; x < board.width; x++) {
+      g.fillStyle = x % 2 === 1 ? th.darkSq : th.lightSq;
+      g.textAlign = 'right';
+      g.textBaseline = 'bottom';
+      g.fillText(String.fromCharCode(97 + x), (x + 1) * sq - 2 * res, board.height * sq - 1 * res);
+    }
+  }
+
+  // Only cache finished images: piece sprites may still be loading on the very first frames.
+  if (complete) {
+    boardImages.set(key, canvas);
+    while (boardImages.size > MAX_BOARD_IMAGES) {
+      const oldest = boardImages.keys().next().value;
+      if (oldest === undefined) break;
+      boardImages.delete(oldest);
+    }
+  }
+  return canvas;
+}
+
 function drawBoards(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme, view: Rect) {
   const { snapshot, layout: m, camera: cam } = s;
   const sq = m.squareSize;
-
-  const legal = new Map<string, Move>();
-  for (const mv of s.legalMoves) legal.set(coordKey(mv.to.l, mv.to.t, mv.to.x, mv.to.y), mv);
-  const checked = new Set(
-    snapshot.check_rays.map((r) => coordKey(r.king.l, r.king.t, r.king.x, r.king.y)),
-  );
+  const res = resolutionFor(cam.zoom, s.dpr);
+  const showCoords = sq * cam.zoom >= 16;
   const required = new Set(snapshot.required_timelines);
   const turnParity = snapshot.turn_color === 'White' ? 0 : 1;
   const canAct = s.interactive && snapshot.status === 'Ongoing';
-  const showCoords = sq * cam.zoom >= 16;
-  const selectedPiece = s.selected ? pieceAt(snapshot, s.selected) : null;
-  const hoverKey = s.hovered ? coordKey(s.hovered.l, s.hovered.t, s.hovered.x, s.hovered.y) : null;
+
+  // Threatened Kings per board: "l,t" -> "|x,y|x,y|".
+  const checkedByBoard = new Map<string, string>();
+  for (const r of snapshot.check_rays) {
+    const k = `${r.king.l},${r.king.t}`;
+    const sqKey = `${r.king.x},${r.king.y}|`;
+    const prev = checkedByBoard.get(k) ?? '|';
+    if (!prev.includes(`|${sqKey}`)) checkedByBoard.set(k, prev + sqKey);
+  }
 
   for (const tl of snapshot.timelines) {
     const top = tl.id * m.rowStep;
@@ -316,24 +463,19 @@ function drawBoards(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme, vi
 
       // Link to the previous board of the same timeline.
       if (bi > 0) {
-        ctx.save();
         ctx.strokeStyle = th.link;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(left - m.colGap, top + m.boardPixelH / 2);
         ctx.lineTo(left, top + m.boardPixelH / 2);
         ctx.stroke();
-        ctx.restore();
       }
 
-      // A thin edge and a small, tight shadow, like a board lying on a table.
-      ctx.save();
-      ctx.shadowColor = th.shadow;
-      ctx.shadowBlur = 4;
-      ctx.shadowOffsetY = 2;
+      // A thin edge and a small offset shadow, like a board lying on a table (no blur: cheap).
+      ctx.fillStyle = th.shadow;
+      ctx.fillRect(left - 2, top, m.boardPixelW + 4, m.boardPixelH + 4);
       ctx.fillStyle = th.frame;
       ctx.fillRect(left - 2, top - 2, m.boardPixelW + 4, m.boardPixelH + 4);
-      ctx.restore();
 
       // Frame: boards you must play get a solid accent frame; optional ones a dashed outline.
       if (isRequired || isPlayable) {
@@ -350,77 +492,63 @@ function drawBoards(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme, vi
         ctx.restore();
       }
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(left, top, m.boardPixelW, m.boardPixelH);
-      ctx.clip();
-      // Fade history so the boards you can act on stand out.
-      if (!isHead) ctx.globalAlpha = th.historyAlpha;
-
-      for (let y = 0; y < board.height; y++) {
-        for (let x = 0; x < board.width; x++) {
-          const sx = left + x * sq;
-          const sy = top + (board.height - 1 - y) * sq;
-          const isLight = (x + y) % 2 === 1;
-          ctx.fillStyle = isLight ? th.lightSq : th.darkSq;
-          ctx.fillRect(sx, sy, sq, sq);
-
-          if (board.last_move) {
-            const [[lx1, ly1], [lx2, ly2]] = board.last_move;
-            if ((lx1 === x && ly1 === y) || (lx2 === x && ly2 === y)) {
-              ctx.fillStyle = th.lastMove;
-              ctx.fillRect(sx, sy, sq, sq);
-            }
-          }
-          if (s.selected && sameSquare(s.selected, tl.id, ply, x, y)) {
-            ctx.fillStyle = th.selected;
-            ctx.fillRect(sx, sy, sq, sq);
-          }
-          if (
-            s.hint &&
-            (sameSquare(s.hint.from, tl.id, ply, x, y) || sameSquare(s.hint.to, tl.id, ply, x, y))
-          ) {
-            ctx.fillStyle = th.hintSq;
-            ctx.fillRect(sx, sy, sq, sq);
-          }
-
-          const key = coordKey(tl.id, ply, x, y);
-          if (checked.has(key)) {
-            // Glow under the threatened King (drawn before the piece so the King stays visible).
-            const g = ctx.createRadialGradient(sx + sq / 2, sy + sq / 2, sq * 0.1, sx + sq / 2, sy + sq / 2, sq * 0.72);
-            g.addColorStop(0, withAlpha(th.danger, 0.95));
-            g.addColorStop(1, withAlpha(th.danger, 0));
-            ctx.fillStyle = g;
-            ctx.fillRect(sx, sy, sq, sq);
-          }
-
-          const piece = board.squares[y * board.width + x];
-          if (piece) drawPiece(ctx, piece, sx, sy, sq);
-
-          const mv = legal.get(key);
-          if (mv) drawLegalMarker(ctx, th, mv, !!piece, sx, sy, sq, key === hoverKey, selectedPiece);
-
-          if (showCoords && (x === 0 || y === 0)) {
-            ctx.fillStyle = isLight ? th.darkSq : th.lightSq;
-            ctx.font = `600 ${Math.max(8, Math.floor(sq * 0.26))}px ${FONT_SANS}`;
-            if (x === 0) {
-              ctx.textAlign = 'left';
-              ctx.textBaseline = 'top';
-              ctx.fillText(String(y + 1), sx + 2, sy + 2);
-            }
-            if (y === 0) {
-              ctx.textAlign = 'right';
-              ctx.textBaseline = 'bottom';
-              ctx.fillText(String.fromCharCode(97 + x), sx + sq - 2, sy + sq - 1);
-            }
-          }
-        }
+      const checked = checkedByBoard.get(`${tl.id},${ply}`) ?? '';
+      const img = boardImage(board, s.theme, th, sq, res, showCoords, checked);
+      if (img) {
+        // Fade history so the boards you can act on stand out.
+        ctx.globalAlpha = isHead ? 1 : th.historyAlpha;
+        ctx.drawImage(img, left, top, m.boardPixelW, m.boardPixelH);
+        ctx.globalAlpha = 1;
       }
-      ctx.restore();
     }
+  }
+
+  drawLiveOverlays(ctx, s, th);
+}
+
+/** Selection, hint, legal-move markers and hover preview: drawn per frame on their squares only. */
+function drawLiveOverlays(ctx: CanvasRenderingContext2D, s: Scene, th: CanvasTheme) {
+  const { snapshot, layout: m } = s;
+  const sq = m.squareSize;
+  const timelines = new Map(snapshot.timelines.map((t) => [t.id, t]));
+
+  const locate = (c: Coord4D) => {
+    const tl = timelines.get(c.l);
+    const board = tl?.boards[c.t - tl.start_ply];
+    if (!tl || !board) return null;
+    return {
+      isHead: c.t === headPly(tl),
+      sx: c.t * m.colStep + c.x * sq,
+      sy: c.l * m.rowStep + (board.height - 1 - c.y) * sq,
+      piece: board.squares[c.y * board.width + c.x] ?? null,
+    };
+  };
+
+  // Tinted squares sit under their piece, so the piece is redrawn on top of the tint.
+  const tint = (c: Coord4D, color: string) => {
+    const at = locate(c);
+    if (!at) return;
+    ctx.fillStyle = color;
+    ctx.fillRect(at.sx, at.sy, sq, sq);
+    if (at.piece) drawPiece(ctx, at.piece, at.sx, at.sy, sq, at.isHead ? 1 : th.historyAlpha);
+  };
+  if (s.selected) tint(s.selected, th.selected);
+  if (s.hint) {
+    tint(s.hint.from, th.hintSq);
+    tint(s.hint.to, th.hintSq);
+  }
+
+  const selectedPiece = s.selected ? pieceAt(snapshot, s.selected) : null;
+  const hoverKey = s.hovered ? coordKey(s.hovered.l, s.hovered.t, s.hovered.x, s.hovered.y) : null;
+  for (const mv of s.legalMoves) {
+    const at = locate(mv.to);
+    if (!at) continue;
+    const key = coordKey(mv.to.l, mv.to.t, mv.to.x, mv.to.y);
+    drawLegalMarker(ctx, th, mv, !!at.piece, at.sx, at.sy, sq, key === hoverKey, selectedPiece);
   }
 }
 
+/** Draws a piece sprite; returns false if the sprite hasn't finished loading yet. */
 function drawPiece(
   ctx: CanvasRenderingContext2D,
   piece: Piece,
@@ -428,14 +556,17 @@ function drawPiece(
   sy: number,
   sq: number,
   alpha?: number,
-) {
+): boolean {
   const img = getPieceSprite(piece.kind, piece.color);
-  if (!img.complete || img.naturalWidth === 0) return;
+  if (!img.complete || img.naturalWidth === 0) return false;
   const pad = sq * 0.06;
-  ctx.save();
-  if (alpha !== undefined) ctx.globalAlpha = alpha;
+  if (alpha !== undefined) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+  }
   ctx.drawImage(img, sx + pad, sy + pad, sq - pad * 2, sq - pad * 2);
-  ctx.restore();
+  if (alpha !== undefined) ctx.restore();
+  return true;
 }
 
 function drawLegalMarker(

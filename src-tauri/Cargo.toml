@@ -1,0 +1,21 @@
+[package]
+name = "forkmate"
+version = "0.1.0"
+description = "Forkmate — Open-Source 5D Chess with Multiverse Time Travel"
+authors = ["Forkmate Contributors"]
+license = "MIT"
+repository = "https://github.com/RaymonDev/forkmate"
+edition = "2021"
+
+[lib]
+name = "forkmate_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+forkmate-core = { path = "../crates/forkmate-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

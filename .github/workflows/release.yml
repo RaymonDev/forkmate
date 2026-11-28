@@ -1,0 +1,190 @@
+name: Release Desktop Binaries
+
+# Every push to main builds the desktop apps and publishes them as a new GitHub Release that is
+# marked "Latest". Versions are <major>.<minor> from src-tauri/tauri.conf.json plus the workflow
+# run number, e.g. 0.1.0 in the config gives v0.1.1, v0.1.2, ... Bump major/minor in
+# tauri.conf.json when you want a new series (0.2.x, 1.0.x, ...).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release at a time, in order. If several pushes land while a release is building, only the
+# newest waiting one is kept, so the latest commit always gets released.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+  create-release:
+    name: Create draft release
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.result }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute version
+        id: version
+        run: |
+          base=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=${base%.*}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      # The release stays a draft (invisible to visitors) until every platform has uploaded.
+      - name: Create draft release
+        id: release
+        uses: actions/github-script@v7
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        with:
+          script: |
+            const version = process.env.VERSION;
+            const { owner, repo } = context.repo;
+            const site = `https://${owner.toLowerCase()}.github.io/${repo}/`;
+            const { data } = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: `v${version}`,
+              target_commitish: context.sha,
+              name: `Forkmate v${version}`,
+              draft: true,
+              generate_release_notes: true,
+              body: [
+                `## Forkmate v${version}: open-source 5D chess with multiverse time travel`,
+                '',
+                `Download the installer for your platform below, or play instantly in your browser at ${site}`,
+                '',
+                '- **Windows (x64):** `.msi` or `.exe` installer',
+                '- **macOS:** `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). The app is not code-signed, so right-click it and choose **Open** the first time.',
+                '- **Linux (x64):** `.AppImage` or `.deb`',
+                '',
+              ].join('\n'),
+            });
+            return data.id;
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            platform: windows-latest
+            args: ''
+            targets: wasm32-unknown-unknown
+          - name: macOS Apple Silicon
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+            targets: wasm32-unknown-unknown,aarch64-apple-darwin
+          - name: macOS Intel
+            platform: macos-latest
+            args: '--target x86_64-apple-darwin'
+            targets: wasm32-unknown-unknown,x86_64-apple-darwin
+          - name: Linux
+            platform: ubuntu-22.04
+            args: ''
+            targets: wasm32-unknown-unknown
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      # Installers take their version (file names, "About" info) from tauri.conf.json.
+      - name: Stamp the release version into the app
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const file = 'src-tauri/tauri.conf.json';
+            const conf = JSON.parse(fs.readFileSync(file, 'utf8'));
+            conf.version = process.env.VERSION;
+            fs.writeFileSync(file, JSON.stringify(conf, null, 2) + '\n');
+          "
+
+      - name: Build installers and upload them to the draft release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+  publish-release:
+    name: Publish as latest release
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release and mark it Latest
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: Number(process.env.RELEASE_ID),
+              draft: false,
+              make_latest: 'true',
+            });

@@ -1,0 +1,16 @@
+[package]
+name = "forkmate-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "WebAssembly bindings for the Forkmate 5D Chess engine"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+forkmate-core = { path = "../forkmate-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wasm-bindgen = "0.2"

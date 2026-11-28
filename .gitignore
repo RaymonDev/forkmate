@@ -1,0 +1,16 @@
+# Rust
+/target
+src-tauri/target
+**/*.rs.bk
+
+# Web / Node
+web/node_modules
+web/dist
+web/src/wasm
+*.log
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

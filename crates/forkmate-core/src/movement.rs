@@ -77,13 +77,12 @@ fn knight_offsets() -> Vec<Dir4> {
 
 /// Returns pseudo-legal destination moves for a piece at `from`.
 /// Note: Does NOT filter for king safety (handled at turn / submission level).
-/// When `include_all_promotions` is false, pawns promote to Queen by default (used for fast attack queries).
+/// Pawns and Brawns reaching the last rank always promote to a Queen (the official 5D Chess rule).
 pub fn pseudo_legal_moves_for_piece(
     mv_state: &Multiverse,
     from: Coord4D,
     piece: Piece,
     include_castling: bool,
-    include_all_promotions: bool,
 ) -> Vec<Move> {
     let mut moves = Vec::new();
     let Some(origin_board) = mv_state.get_board(from.l, from.t) else {
@@ -139,26 +138,8 @@ pub fn pseudo_legal_moves_for_piece(
                 emit_castling_moves(mv_state, from, piece.color, &mut moves);
             }
         }
-        PieceKind::Pawn => {
-            emit_pawn_moves(
-                mv_state,
-                from,
-                piece,
-                false,
-                include_all_promotions,
-                &mut moves,
-            );
-        }
-        PieceKind::Brawn => {
-            emit_pawn_moves(
-                mv_state,
-                from,
-                piece,
-                true,
-                include_all_promotions,
-                &mut moves,
-            );
-        }
+        PieceKind::Pawn => emit_pawn_moves(mv_state, from, piece, false, &mut moves),
+        PieceKind::Brawn => emit_pawn_moves(mv_state, from, piece, true, &mut moves),
     }
 
     moves
@@ -316,7 +297,6 @@ fn emit_pawn_moves(
     from: Coord4D,
     piece: Piece,
     is_brawn: bool,
-    include_all_promotions: bool,
     out: &mut Vec<Move>,
 ) {
     let Some(origin) = mv_state.get_board(from.l, from.t) else {
@@ -333,18 +313,7 @@ fn emit_pawn_moves(
 
     let mut push_pawn = |to: Coord4D| {
         if to.y == promo_rank {
-            if include_all_promotions {
-                for kind in [
-                    PieceKind::Queen,
-                    PieceKind::Rook,
-                    PieceKind::Bishop,
-                    PieceKind::Knight,
-                ] {
-                    out.push(Move::with_promotion(from, to, kind));
-                }
-            } else {
-                out.push(Move::with_promotion(from, to, PieceKind::Queen));
-            }
+            out.push(Move::with_promotion(from, to, PieceKind::Queen));
         } else {
             out.push(Move::new(from, to));
         }

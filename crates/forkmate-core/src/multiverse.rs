@@ -210,9 +210,9 @@ impl Multiverse {
         let effective_promo = if (piece.kind == PieceKind::Pawn || piece.kind == PieceKind::Brawn)
             && mv.to.y == promo_rank
         {
-            let pk = mv.promotion.unwrap_or(PieceKind::Queen);
-            moved_piece.kind = pk;
-            Some(pk)
+            // Official 5D Chess rule: promotion is always to a Queen.
+            moved_piece.kind = PieceKind::Queen;
+            Some(PieceKind::Queen)
         } else {
             None
         };

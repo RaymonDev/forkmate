@@ -15,7 +15,6 @@ import {
   type GameMode,
   type Move,
   type MoveRecord,
-  type PieceKind,
   type VariantId,
 } from '../engine/types';
 import type { Notify } from '../components/Toasts';
@@ -26,7 +25,8 @@ export interface GameSettings {
   gameMode: GameMode;
   aiDifficulty: AiDifficulty;
   playerColor: Color;
-  autoSubmitSingle: boolean;
+  /** Submit the turn automatically once every required board has a move. */
+  autoSubmit: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -34,8 +34,11 @@ export const DEFAULT_SETTINGS: GameSettings = {
   gameMode: 'hotseat',
   aiDifficulty: 'Medium',
   playerColor: 'White',
-  autoSubmitSingle: false,
+  autoSubmit: true,
 };
+
+/** Grace period before an automatic submit, so an optional extra move can still be started. */
+export const AUTO_SUBMIT_DELAY_MS = 700;
 
 export function sanitizeSettings(raw: unknown): GameSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -46,8 +49,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     gameMode: pick<GameMode>(r.gameMode, ['hotseat', 'ai'], DEFAULT_SETTINGS.gameMode),
     aiDifficulty: pick(r.aiDifficulty, AI_LEVELS.map((l) => l.id), DEFAULT_SETTINGS.aiDifficulty),
     playerColor: pick<Color>(r.playerColor, ['White', 'Black'], DEFAULT_SETTINGS.playerColor),
-    autoSubmitSingle:
-      typeof r.autoSubmitSingle === 'boolean' ? r.autoSubmitSingle : DEFAULT_SETTINGS.autoSubmitSingle,
+    autoSubmit: typeof r.autoSubmit === 'boolean' ? r.autoSubmit : DEFAULT_SETTINGS.autoSubmit,
   };
 }
 
@@ -67,12 +69,14 @@ export function useGame(settings: GameSettings, notify: Notify) {
   const [gameId, setGameId] = useState(0);
   const [selected, setSelected] = useState<Coord4D | null>(null);
   const [legalMoves, setLegalMoves] = useState<Move[]>([]);
-  const [pendingPromo, setPendingPromo] = useState<Move[] | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
   const [hint, setHint] = useState<Move | null>(null);
   const [hintLoading, setHintLoading] = useState(false);
+  const [autoSubmitPending, setAutoSubmitPending] = useState(false);
 
   const genRef = useRef(0);
+  /** Set by a completed move; cleared by undo, submit and new game. */
+  const autoArmedRef = useRef(false);
   const busyRef = useRef(false);
   const aiBusyRef = useRef(false);
   const hintBusyRef = useRef(false);
@@ -105,7 +109,6 @@ export function useGame(settings: GameSettings, notify: Notify) {
     selectSeqRef.current += 1;
     setSelected(null);
     setLegalMoves([]);
-    setPendingPromo(null);
   }, []);
 
   const clearHint = useCallback(() => setHint(null), []);
@@ -163,15 +166,8 @@ export function useGame(settings: GameSettings, notify: Notify) {
       const s = settingsRef.current;
       const rec = next.staged_moves[next.staged_moves.length - 1];
       if (rec) announceBranches([rec], next, s.gameMode === 'ai' ? 'You' : next.turn_color);
-
-      if (
-        s.autoSubmitSingle &&
-        next.can_submit &&
-        next.status === 'Ongoing' &&
-        next.timelines.length === 1
-      ) {
-        await runAction((b) => b.submitTurn());
-      }
+      // A real move (not an undo) may complete the turn: let auto-submit consider it.
+      autoArmedRef.current = true;
     },
     [clearSelection, runAction, announceBranches],
   );
@@ -187,13 +183,10 @@ export function useGame(settings: GameSettings, notify: Notify) {
       }
 
       if (selected) {
-        const matching = legalMoves.filter((m) => sameCoord(m.to, coord));
-        if (matching.length > 0) {
-          if (matching.length > 1 && matching[0].promotion) {
-            setPendingPromo(matching);
-            return;
-          }
-          await executeMove(matching[0]);
+        // Pawns always promote to a Queen, so there is at most one move per destination.
+        const move = legalMoves.find((m) => sameCoord(m.to, coord));
+        if (move) {
+          await executeMove(move);
           return;
         }
       }
@@ -234,30 +227,25 @@ export function useGame(settings: GameSettings, notify: Notify) {
     [bridge, selected, legalMoves, executeMove, clearSelection, notify],
   );
 
-  const choosePromotion = useCallback(
-    (kind: PieceKind) => {
-      if (!pendingPromo) return;
-      const match = pendingPromo.find((m) => m.promotion === kind) ?? pendingPromo[0];
-      void executeMove(match);
-    },
-    [pendingPromo, executeMove],
-  );
-
   const submit = useCallback(async () => {
     const snap = snapshotRef.current;
     if (!snap?.can_submit || aiBusyRef.current || !isPlayersTurn(snap)) return;
+    autoArmedRef.current = false;
     clearSelection();
     await runAction((b) => b.submitTurn());
   }, [clearSelection, runAction]);
 
   const undoMove = useCallback(async () => {
     if (aiBusyRef.current || !snapshotRef.current?.can_undo_move) return;
+    // Undoing never triggers an automatic submit; the next real move re-arms it.
+    autoArmedRef.current = false;
     clearSelection();
     await runAction((b) => b.undoMove());
   }, [clearSelection, runAction]);
 
   const undoTurn = useCallback(async () => {
     if (aiBusyRef.current || !snapshotRef.current?.can_undo_turn) return;
+    autoArmedRef.current = false;
     clearSelection();
     aiBlockedRef.current = null;
     await runAction(async (b) => {
@@ -281,6 +269,7 @@ export function useGame(settings: GameSettings, notify: Notify) {
       const b = bridge;
       if (!b) return;
       const gen = ++genRef.current;
+      autoArmedRef.current = false;
       clearSelection();
       setHint(null);
       setHintLoading(false);
@@ -374,6 +363,29 @@ export function useGame(settings: GameSettings, notify: Notify) {
     return () => clearTimeout(timer);
   }, [bridge, snapshot, aiThinking, settings.gameMode, settings.playerColor, runAi]);
 
+  // Auto-submit: once a move completes the turn, submit after a short grace period. Selecting a
+  // piece during it (to play an optional board) postpones the submit until that move is made;
+  // any other change to the position cancels the pending timer and re-evaluates.
+  useEffect(() => {
+    const ready =
+      settings.autoSubmit &&
+      !!snapshot &&
+      snapshot.status === 'Ongoing' &&
+      snapshot.can_submit &&
+      snapshot.staged_moves.length > 0 &&
+      !selected &&
+      !aiThinking &&
+      autoArmedRef.current &&
+      isPlayersTurn(snapshot);
+    setAutoSubmitPending(ready);
+    if (!ready) return;
+    const timer = setTimeout(() => {
+      setAutoSubmitPending(false);
+      void submit();
+    }, AUTO_SUBMIT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [settings.autoSubmit, snapshot, selected, aiThinking, submit]);
+
   return {
     bridge,
     snapshot,
@@ -381,13 +393,11 @@ export function useGame(settings: GameSettings, notify: Notify) {
     gameId,
     selected,
     legalMoves,
-    pendingPromo,
     aiThinking,
     hint,
     hintLoading,
+    autoSubmitPending,
     clickSquare,
-    choosePromotion,
-    cancelPromotion: () => setPendingPromo(null),
     clearSelection,
     clearHint,
     submit,

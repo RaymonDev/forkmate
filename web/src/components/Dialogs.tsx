@@ -37,12 +37,22 @@ interface GameOverProps {
   gameMode: GameMode;
   playerColor: Color;
   canUndo: boolean;
+  onPlayAgain: () => void;
   onNewGame: () => void;
   onUndo: () => void;
   onClose: () => void;
 }
 
-export function GameOverDialog({ result, gameMode, playerColor, canUndo, onNewGame, onUndo, onClose }: GameOverProps) {
+export function GameOverDialog({
+  result,
+  gameMode,
+  playerColor,
+  canUndo,
+  onPlayAgain,
+  onNewGame,
+  onUndo,
+  onClose,
+}: GameOverProps) {
   let title: string;
   let message: string;
   let icon = <Crown size={18} />;
@@ -56,10 +66,10 @@ export function GameOverDialog({ result, gameMode, playerColor, canUndo, onNewGa
     const youWon = gameMode === 'ai' && result.winner === playerColor;
     const youLost = gameMode === 'ai' && result.winner !== playerColor;
     if (result.kind === 'checkmate') {
-      title = youWon ? 'Checkmate — you win!' : youLost ? 'Checkmate — the AI wins' : 'Checkmate!';
+      title = youWon ? 'Checkmate. You win!' : youLost ? 'Checkmate. The computer wins' : 'Checkmate';
       message = `${result.winner} wins: every ${loser} turn leaves a King capturable somewhere in the multiverse.`;
     } else {
-      title = youWon ? 'The AI resigns — you win!' : youLost ? 'You resigned' : `${loser} resigns`;
+      title = youWon ? 'The computer resigns. You win!' : youLost ? 'You resigned' : `${loser} resigns`;
       message = `${result.winner} wins by resignation.`;
       icon = <Flag size={18} />;
     }
@@ -72,7 +82,7 @@ export function GameOverDialog({ result, gameMode, playerColor, canUndo, onNewGa
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button className="btn btn-text" onClick={onClose}>
             Review board
           </button>
           {canUndo && (
@@ -80,8 +90,11 @@ export function GameOverDialog({ result, gameMode, playerColor, canUndo, onNewGa
               Undo last turn
             </button>
           )}
-          <button className="btn btn-primary" onClick={onNewGame} data-autofocus>
-            New game
+          <button className="btn" onClick={onNewGame}>
+            New game…
+          </button>
+          <button className="btn btn-primary" onClick={onPlayAgain} data-autofocus>
+            Play again
           </button>
         </>
       }

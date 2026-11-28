@@ -135,7 +135,7 @@ pub fn legal_moves_for_piece(
         return Vec::new();
     }
 
-    let pseudo = pseudo_legal_moves_for_piece(mv_state, from, piece, true, true);
+    let pseudo = pseudo_legal_moves_for_piece(mv_state, from, piece, true);
     let mut legal = Vec::with_capacity(pseudo.len());
 
     // Check how many playable head boards remain for `turn_color`.
@@ -224,9 +224,7 @@ pub fn all_moves_on_board(mv_state: &Multiverse, l: i32, ply: i32, color: Color)
             if let Some(piece) = board.get(x, y) {
                 if piece.color == color {
                     let from = Coord4D::new(l, ply, x, y);
-                    out.extend(pseudo_legal_moves_for_piece(
-                        mv_state, from, piece, true, false,
-                    ));
+                    out.extend(pseudo_legal_moves_for_piece(mv_state, from, piece, true));
                 }
             }
         }

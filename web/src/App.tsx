@@ -2,18 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { MultiverseCanvas, type MultiverseCanvasHandle } from './canvas/MultiverseCanvas';
 import { ConfirmDialog, GameOverDialog, ShortcutsDialog } from './components/Dialogs';
-import { PromotionModal } from './components/PromotionModal';
+import { NewGameDialog } from './components/NewGameDialog';
 import { SidePanel } from './components/SidePanel';
 import { ToastViewport, useToasts } from './components/Toasts';
 import { TopBar } from './components/TopBar';
 import { Tutorial } from './components/Tutorial';
-import { gameResult, VARIANTS, type Color, type GameMode, type VariantId } from './engine/types';
-import { sanitizeSettings, useGame } from './hooks/useGame';
+import { gameResult } from './engine/types';
+import { sanitizeSettings, useGame, type GameSettings } from './hooks/useGame';
 import { readStorage, usePersistentState, writeStorage } from './lib/storage';
+import { useTheme } from './lib/theme';
 
 const SETTINGS_KEY = 'forkmate.settings.v1';
 const LEGEND_KEY = 'forkmate.legend.v1';
 const TUTORIAL_KEY = 'forkmate.tutorialDone.v1';
+const PAN_STEP = 90;
 
 interface ConfirmState {
   title: string;
@@ -23,13 +25,12 @@ interface ConfirmState {
   onConfirm: () => void;
 }
 
-const PAN_STEP = 90;
-
 export function App() {
   const [settings, setSettings] = usePersistentState(SETTINGS_KEY, sanitizeSettings);
   const [showLegend, setShowLegend] = usePersistentState(LEGEND_KEY, (v) =>
     typeof v === 'boolean' ? v : true,
   );
+  const { theme, toggleTheme } = useTheme();
   const { toasts, notify, dismiss } = useToasts();
   const game = useGame(settings, notify);
   const { snapshot, bridge } = game;
@@ -37,6 +38,7 @@ export function App() {
   const canvasRef = useRef<MultiverseCanvasHandle | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [newGameOpen, setNewGameOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [gameOverOpen, setGameOverOpen] = useState(false);
 
@@ -44,8 +46,9 @@ export function App() {
   const ongoing = result?.kind === 'ongoing';
   const isAiTurn = settings.gameMode === 'ai' && snapshot?.turn_color !== settings.playerColor;
   const interactive = !!snapshot && ongoing && !game.aiThinking && !isAiTurn;
-  const overlayOpen =
-    tutorialOpen || shortcutsOpen || !!confirm || gameOverOpen || !!game.pendingPromo;
+  const overlayOpen = tutorialOpen || shortcutsOpen || newGameOpen || !!confirm || gameOverOpen;
+  const hasProgress =
+    !!snapshot && ongoing && (snapshot.committed_moves.length > 0 || snapshot.staged_moves.length > 0);
 
   // Show the guided tour automatically the first time someone opens the app.
   const engineReady = !!snapshot;
@@ -58,17 +61,19 @@ export function App() {
     setTutorialOpen(false);
   }, []);
 
+  const startGame = useCallback(
+    (next: GameSettings) => {
+      setSettings(next);
+      setNewGameOpen(false);
+      void game.newGame(next.variant);
+    },
+    [setSettings, game.newGame],
+  );
+
   const startPractice = useCallback(() => {
     closeTutorial();
-    setSettings((s) => ({
-      ...s,
-      variant: 'Small5x5',
-      gameMode: 'ai',
-      aiDifficulty: 'Easy',
-      playerColor: 'White',
-    }));
-    void game.newGame('Small5x5');
-  }, [closeTutorial, setSettings, game.newGame]);
+    startGame({ ...settings, variant: 'Small5x5', gameMode: 'ai', aiDifficulty: 'Easy', playerColor: 'White' });
+  }, [closeTutorial, startGame, settings]);
 
   // Open the result dialog when a game ends (not when reopening an already-finished game).
   const prevResultRef = useRef<string | null>(null);
@@ -80,62 +85,19 @@ export function App() {
     prevResultRef.current = resultKind;
   }, [resultKind]);
 
-  const hasProgress =
-    !!snapshot && ongoing && (snapshot.committed_moves.length > 0 || snapshot.staged_moves.length > 0);
-
-  const startNewGame = useCallback(
-    (variant: VariantId) => {
-      setSettings((s) => ({ ...s, variant }));
-      void game.newGame(variant);
-    },
-    [setSettings, game.newGame],
-  );
-
-  const requestNewGame = (variant: VariantId) => {
-    if (!hasProgress) {
-      startNewGame(variant);
-      return;
-    }
-    const name = VARIANTS.find((v) => v.id === variant)?.name ?? variant;
-    setConfirm({
-      title: 'Start a new game?',
-      message: `The current game will be lost. Start a new ${name} game?`,
-      confirmLabel: 'New game',
-      onConfirm: () => startNewGame(variant),
-    });
-  };
-
   const requestResign = () => {
     if (!snapshot) return;
+    const other = snapshot.turn_color === 'White' ? 'Black' : 'White';
     setConfirm({
       title: 'Resign this game?',
       message:
         settings.gameMode === 'ai'
-          ? 'The AI will be declared the winner. You can still take it back with Undo turn.'
-          : `${snapshot.turn_color} resigns and ${
-              snapshot.turn_color === 'White' ? 'Black' : 'White'
-            } wins. You can still take it back with Undo turn.`,
+          ? 'The computer will be declared the winner. You can take it back with Undo turn.'
+          : `${snapshot.turn_color} resigns and ${other} wins. You can take it back with Undo turn.`,
       confirmLabel: 'Resign',
       danger: true,
       onConfirm: () => void game.resign(),
     });
-  };
-
-  const changeGameMode = (mode: GameMode) => {
-    if (mode === settings.gameMode) return;
-    setSettings((s) => ({ ...s, gameMode: mode }));
-    if (mode === 'ai') {
-      const other = settings.playerColor === 'White' ? 'Black' : 'White';
-      notify('info', `You play ${settings.playerColor}; the AI plays ${other}.`);
-    }
-  };
-
-  const changePlayerColor = (color: Color) => {
-    if (color === settings.playerColor) return;
-    setSettings((s) => ({ ...s, playerColor: color }));
-    if (snapshot && ongoing && snapshot.turn_color !== color) {
-      notify('info', `You now play ${color}. The AI will move for ${snapshot.turn_color}.`);
-    }
   };
 
   const handleHint = useCallback(async () => {
@@ -143,13 +105,17 @@ export function App() {
     if (mv) canvasRef.current?.focusBoard(mv.from.l, mv.from.t);
   }, [game.requestHint]);
 
-  // Mouse clicks shouldn't leave buttons focused, otherwise Enter/Space would re-press the last
-  // clicked button instead of submitting the turn. Keyboard users keep normal focus behaviour.
+  // Mouse clicks shouldn't leave buttons or switches focused, otherwise Enter/Space/Z would act on
+  // the last clicked control instead of the game. Keyboard users keep normal focus behaviour.
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       if (e.detail === 0 || !(e.target instanceof Element)) return;
-      const btn = e.target.closest('button');
-      if (btn && !btn.closest('[role="dialog"]')) btn.blur();
+      if (e.target.closest('[role="dialog"]')) return;
+      const active = document.activeElement;
+      const isControl =
+        active instanceof HTMLButtonElement ||
+        (active instanceof HTMLInputElement && active.type === 'checkbox');
+      if (isControl) active.blur();
     };
     document.addEventListener('click', onClick);
     return () => document.removeEventListener('click', onClick);
@@ -160,14 +126,14 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (overlayOpen || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target;
-      if (
-        t instanceof HTMLInputElement ||
+      // Only stand aside for controls that take typing; switches don't.
+      const typing =
+        (t instanceof HTMLInputElement && t.type !== 'checkbox') ||
         t instanceof HTMLSelectElement ||
-        t instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
-      const onButton = t instanceof HTMLButtonElement;
+        t instanceof HTMLTextAreaElement;
+      if (typing) return;
+      const onButton =
+        t instanceof HTMLButtonElement || (t instanceof HTMLInputElement && t.type === 'checkbox');
       const canvas = canvasRef.current;
       switch (e.key) {
         case 'Enter':
@@ -239,8 +205,8 @@ export function App() {
           <AlertTriangle size={22} />
           <h2>Forkmate couldn’t start its engine</h2>
           <p>
-            Your browser may be blocking WebAssembly, or the page didn’t finish downloading. Try reloading
-            — and if it keeps happening, please open an issue with the message below.
+            Your browser may be blocking WebAssembly, or the page didn’t finish downloading. Try reloading.
+            If you are running it locally, make sure you ran <code>npm run wasm</code> first.
           </p>
           <pre>{game.loadError}</pre>
           <button className="btn btn-primary" onClick={() => window.location.reload()}>
@@ -256,7 +222,7 @@ export function App() {
       <div className="splash">
         <div className="splash-card">
           <Loader2 size={22} className="spin" />
-          <p>Loading the 5D multiverse engine…</p>
+          <p>Loading the multiverse…</p>
         </div>
       </div>
     );
@@ -265,15 +231,10 @@ export function App() {
   return (
     <div className="app-shell">
       <TopBar
-        variant={settings.variant}
-        onVariantChange={requestNewGame}
-        gameMode={settings.gameMode}
-        onGameModeChange={changeGameMode}
-        aiDifficulty={settings.aiDifficulty}
-        onAiDifficultyChange={(d) => setSettings((s) => ({ ...s, aiDifficulty: d }))}
-        playerColor={settings.playerColor}
-        onPlayerColorChange={changePlayerColor}
-        onNewGame={() => requestNewGame(settings.variant)}
+        settings={settings}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNewGame={() => setNewGameOpen(true)}
         onOpenTutorial={() => setTutorialOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />
@@ -287,8 +248,10 @@ export function App() {
             selected={game.selected}
             legalMoves={game.legalMoves}
             hint={game.hint}
+            theme={theme}
             interactive={interactive}
             aiThinking={game.aiThinking}
+            autoSubmitPending={game.autoSubmitPending}
             showLegend={showLegend}
             onToggleLegend={() => setShowLegend((v) => !v)}
             onSquareClick={(c) => void game.clickSquare(c)}
@@ -298,13 +261,12 @@ export function App() {
 
         <SidePanel
           snapshot={snapshot}
+          settings={settings}
           backend={bridge.backend}
-          gameMode={settings.gameMode}
-          playerColor={settings.playerColor}
           aiThinking={game.aiThinking}
           hintLoading={game.hintLoading}
-          autoSubmitSingle={settings.autoSubmitSingle}
-          onAutoSubmitChange={(v) => setSettings((s) => ({ ...s, autoSubmitSingle: v }))}
+          autoSubmitPending={game.autoSubmitPending}
+          onAutoSubmitChange={(v) => setSettings((s) => ({ ...s, autoSubmit: v }))}
           onSubmitTurn={() => void game.submit()}
           onUndoMove={() => void game.undoMove()}
           onUndoTurn={() => void game.undoTurn()}
@@ -319,11 +281,12 @@ export function App() {
         />
       </main>
 
-      {game.pendingPromo && (
-        <PromotionModal
-          color={snapshot.turn_color}
-          onChoose={game.choosePromotion}
-          onCancel={game.cancelPromotion}
+      {newGameOpen && (
+        <NewGameDialog
+          initial={settings}
+          inProgress={hasProgress}
+          onStart={startGame}
+          onClose={() => setNewGameOpen(false)}
         />
       )}
 
@@ -352,9 +315,13 @@ export function App() {
             setGameOverOpen(false);
             void game.undoTurn();
           }}
+          onPlayAgain={() => {
+            setGameOverOpen(false);
+            startGame(settings);
+          }}
           onNewGame={() => {
             setGameOverOpen(false);
-            startNewGame(settings.variant);
+            setNewGameOpen(true);
           }}
         />
       )}

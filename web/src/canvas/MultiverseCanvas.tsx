@@ -16,6 +16,7 @@ import {
   type Rect,
   type Viewport,
 } from './layout';
+import type { Theme } from '../lib/theme';
 import { preloadAllSprites } from './pieces';
 import { drawScene } from './renderer';
 
@@ -34,8 +35,10 @@ interface Props {
   selected: Coord4D | null;
   legalMoves: Move[];
   hint: Move | null;
+  theme: Theme;
   interactive: boolean;
   aiThinking: boolean;
+  autoSubmitPending: boolean;
   showLegend: boolean;
   onToggleLegend: () => void;
   onSquareClick: (coord: Coord4D | null) => void;
@@ -69,8 +72,10 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
       selected,
       legalMoves,
       hint,
+      theme,
       interactive,
       aiThinking,
+      autoSubmitPending,
       showLegend,
       onToggleLegend,
       onSquareClick,
@@ -126,6 +131,7 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
         camera: cameraRef.current,
         viewport: vp,
         dpr,
+        theme: p.theme,
         selected: p.selected,
         legalMoves: p.legalMoves,
         hovered: hoverRef.current,
@@ -277,17 +283,22 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
     // Redraw whenever anything visible changes.
     useEffect(() => {
       requestRender();
-    }, [snapshot, selected, legalMoves, hint, interactive, requestRender]);
+    }, [snapshot, selected, legalMoves, hint, theme, interactive, requestRender]);
 
     useEffect(() => {
       preloadAllSprites(requestRender);
+      // Canvas text can't reflow by itself: redraw once the web fonts have loaded.
+      document.fonts?.ready.then(() => requestRender());
       const container = containerRef.current;
       if (!container) return;
       const ro = new ResizeObserver(() => draw());
       ro.observe(container);
       return () => {
         ro.disconnect();
+        // Clear the handle too: React dev mode mounts components twice, and a stale handle
+        // would make requestRender() believe a frame is still pending, so it never drew again.
         if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
         cancelAnimation();
       };
     }, [draw, requestRender, cancelAnimation]);
@@ -507,13 +518,9 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
         />
 
         <div className="canvas-hud-top">
-          <div className="hud-pill gold" data-tour="present">
-            Present · T{Math.floor(snapshot.present_ply / 2) + snapshot.turn_display_offset}{' '}
-            {snapshot.present_ply % 2 === 0 ? 'White' : 'Black'}
-          </div>
           {aiThinking && (
             <div className="hud-pill">
-              <Loader2 size={13} className="spin" /> AI is thinking…
+              <Loader2 size={13} className="spin" /> The computer is thinking…
             </div>
           )}
           {snapshot.check_rays.length > 0 && snapshot.status === 'Ongoing' && (
@@ -521,8 +528,14 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
               Check! {snapshot.check_rays.length} threat{snapshot.check_rays.length > 1 ? 's' : ''}
             </div>
           )}
-          {snapshot.can_submit && snapshot.status === 'Ongoing' && interactive && (
-            <div className="hud-pill green">Ready — press Enter to submit</div>
+          {autoSubmitPending ? (
+            <div className="hud-pill green">
+              <Loader2 size={13} className="spin" /> Submitting… click a piece to keep playing
+            </div>
+          ) : (
+            snapshot.can_submit &&
+            snapshot.status === 'Ongoing' &&
+            interactive && <div className="hud-pill green">Ready: press Enter to submit</div>
           )}
         </div>
 
@@ -537,8 +550,18 @@ export const MultiverseCanvas = React.forwardRef<MultiverseCanvasHandle, Props>(
             <Plus size={14} />
           </button>
           <span className="hud-divider" />
-          <button className="btn btn-compact" onClick={centerOnPresent} title="Center on The Present (C)">
+          <button
+            className="btn btn-compact present-btn"
+            onClick={centerOnPresent}
+            title={`The Present is ${snapshot.present_ply % 2 === 0 ? 'White' : 'Black'}'s turn ${
+              Math.floor(snapshot.present_ply / 2) + snapshot.turn_display_offset
+            }. Click (or press C) to center on it.`}
+            data-tour="present"
+          >
             <Crosshair size={14} /> <span className="hide-sm">Present</span>
+            <span className="present-turn">
+              T{Math.floor(snapshot.present_ply / 2) + snapshot.turn_display_offset}
+            </span>
           </button>
           <button className="btn btn-compact" onClick={fitMultiverse} title="Fit the whole multiverse (F)">
             <Maximize2 size={14} /> <span className="hide-sm">Fit</span>

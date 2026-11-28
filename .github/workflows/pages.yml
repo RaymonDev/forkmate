@@ -1,8 +1,10 @@
-name: Deploy GitHub Pages
+name: Deploy to GitHub Pages
 
+# Builds the web version (Rust engine compiled to WebAssembly + the Vite app) and publishes it
+# to GitHub Pages on every push to main. Requires Settings → Pages → Source: "GitHub Actions".
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -10,6 +12,7 @@ permissions:
   pages: write
   id-token: write
 
+# Only the latest push is deployed; an older run still in progress is cancelled.
 concurrency:
   group: pages
   cancel-in-progress: true
@@ -18,18 +21,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Check out the repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable + wasm32 target
+      - name: Install Rust with the WebAssembly target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache Cargo artifacts
+      - name: Cache Rust build output
         uses: swatinem/rust-cache@v2
 
-      - name: Setup Node.js
+      - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,13 +43,13 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: Compile Rust engine to WASM and build static site
+      - name: Build the engine and the site
         working-directory: web
         run: |
           npm run wasm
           npm run build
 
-      - name: Upload Pages artifact
+      - name: Upload the site
         uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
@@ -58,6 +61,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Publish to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

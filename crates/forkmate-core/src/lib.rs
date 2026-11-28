@@ -639,6 +639,28 @@ mod tests {
     }
 
     #[test]
+    fn pawns_only_promote_to_a_queen() {
+        let mut engine = GameEngine::new(Variant::Small5x5);
+        let mut b = Board::empty(5, 5);
+        b.set(4, 0, Some(Piece::new(PieceKind::King, Color::White)));
+        b.set(4, 4, Some(Piece::new(PieceKind::King, Color::Black)));
+        b.set(0, 3, Some(Piece::new(PieceKind::Pawn, Color::White)));
+        engine.multiverse.timelines.get_mut(&0).unwrap().boards = vec![Arc::new(b)];
+
+        let pawn = Coord4D::new(0, 0, 0, 3);
+        let moves = engine.legal_moves_for(pawn);
+        assert_eq!(moves.len(), 1, "one destination, one promotion choice");
+        assert_eq!(moves[0].promotion, Some(PieceKind::Queen));
+
+        // Even an explicit request for another piece cannot under-promote.
+        let under = Move::with_promotion(pawn, Coord4D::new(0, 0, 0, 4), PieceKind::Knight);
+        assert!(engine.make_move(under).is_err());
+        engine.make_move(Move::new(pawn, Coord4D::new(0, 0, 0, 4))).unwrap();
+        let after = engine.multiverse.get_board(0, 1).unwrap();
+        assert_eq!(after.get(0, 4).unwrap().kind, PieceKind::Queen);
+    }
+
+    #[test]
     fn hint_suggests_a_legal_move() {
         let engine = GameEngine::new(Variant::Standard);
         let hint = engine.hint(AiDifficulty::Easy).expect("opening position has moves");

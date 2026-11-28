@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Forkmate</title>
+  <rect width="64" height="64" rx="14" fill="#1F5C40"/>
+  <!-- A pawn moving through time: the same pawn one and two moments in the past (to the left). -->
+  <g fill="#EFE9D2">
+    <g opacity="0.17" transform="translate(-19 0)">
+      <circle cx="40" cy="19" r="7"/>
+      <rect x="31.5" y="28" width="17" height="4.5" rx="2.25"/>
+      <path d="M33.5 32.5C33.5 39.5 31 44 28 47.5H52C49 44 46.5 39.5 46.5 32.5Z"/>
+      <rect x="25" y="47.5" width="30" height="7" rx="2.5"/>
+    </g>
+    <g opacity="0.4" transform="translate(-10 0)">
+      <circle cx="40" cy="19" r="7"/>
+      <rect x="31.5" y="28" width="17" height="4.5" rx="2.25"/>
+      <path d="M33.5 32.5C33.5 39.5 31 44 28 47.5H52C49 44 46.5 39.5 46.5 32.5Z"/>
+      <rect x="25" y="47.5" width="30" height="7" rx="2.5"/>
+    </g>
+    <circle cx="40" cy="19" r="7"/>
+    <rect x="31.5" y="28" width="17" height="4.5" rx="2.25"/>
+    <path d="M33.5 32.5C33.5 39.5 31 44 28 47.5H52C49 44 46.5 39.5 46.5 32.5Z"/>
+    <rect x="25" y="47.5" width="30" height="7" rx="2.5"/>
+  </g>
+</svg>

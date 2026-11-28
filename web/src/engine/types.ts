@@ -104,26 +104,34 @@ export interface EngineSnapshot {
   status: GameStatus;
 }
 
-export const VARIANTS: { id: VariantId; name: string; desc: string }[] = [
-  { id: 'Standard', name: 'Standard 8×8', desc: 'Classic 5D Chess starting on Timeline 0.' },
+export const VARIANTS: { id: VariantId; name: string; size: string; desc: string }[] = [
+  { id: 'Standard', name: 'Standard', size: '8×8', desc: 'The classic setup on a single timeline.' },
   {
     id: 'StandardTurnZero',
-    name: 'Turn Zero 8×8',
-    desc: 'Includes Turn 0 history so you can time-travel on move 1.',
+    name: 'Turn Zero',
+    size: '8×8',
+    desc: 'Starts with one turn of history, so you can time-travel on move one.',
   },
-  { id: 'Small6x6', name: 'Small 6×6', desc: 'Compact 6×6 board for rapid multiverse tactics.' },
-  { id: 'Small5x5', name: 'Miniature 5×5', desc: 'Ultra-fast 5×5 arena ideal for learning & blitz.' },
-  {
-    id: 'FairyMultiverse',
-    name: 'Fairy 8×8',
-    desc: 'Features Unicorn (3D), Dragon (4D), Princess, and Brawn.',
-  },
+  { id: 'Small5x5', name: 'Miniature', size: '5×5', desc: 'Tiny and fast. The best way to learn.' },
+  { id: 'Small6x6', name: 'Small', size: '6×6', desc: 'A compact board for quick tactics.' },
   {
     id: 'SimpleNoBishops',
-    name: 'Simple 6×6',
-    desc: 'Rooks, Knights, Queen, King, and Pawns — beginner friendly.',
+    name: 'Simple',
+    size: '6×6',
+    desc: 'No bishops: rooks, knights, queen and pawns only.',
+  },
+  {
+    id: 'FairyMultiverse',
+    name: 'Fairy',
+    size: '8×8',
+    desc: 'Adds the Unicorn, Dragon, Princess and Brawn.',
   },
 ];
+
+export function variantLabel(id: VariantId): string {
+  const v = VARIANTS.find((x) => x.id === id);
+  return v ? `${v.name} ${v.size}` : id;
+}
 
 export const AI_LEVELS: { id: AiDifficulty; name: string }[] = [
   { id: 'Easy', name: 'Casual' },
